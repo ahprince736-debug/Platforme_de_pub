@@ -1,0 +1,260 @@
+// ContentFlow - modèle de données V1
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+// Prisma 7 : l'URL de la base se configure dans prisma.config.ts
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  ADMIN
+  COLLABORATOR
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum CompanyStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum MemberStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum Platform {
+  FACEBOOK
+  INSTAGRAM
+  TIKTOK
+}
+
+enum AccountStatus {
+  CONNECTED
+  EXPIRED
+  REVOKED
+  PENDING_APPROVAL
+  NOT_ELIGIBLE
+  DISCONNECTED
+}
+
+enum TargetStatus {
+  READY
+  IN_PROGRESS
+  PUBLISHED
+  FAILED
+  ACTION_REQUIRED
+  UNKNOWN
+}
+
+enum TokenType {
+  INVITATION
+  PASSWORD_RESET
+}
+
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique // à enregistrer en minuscules
+  passwordHash String? // vide tant que l'invitation n'est pas acceptée
+  fullName     String
+  role         Role       @default(COLLABORATOR)
+  status       UserStatus @default(INVITED)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  failedLogins Int        @default(0)
+  lockedUntil  DateTime?
+
+  memberships      CompanyMember[] @relation("member")
+  assignmentsMade  CompanyMember[] @relation("assigner")
+  companiesCreated Company[]
+  publications     Publication[]
+  sessions         Session[]
+  tokens           UserToken[]
+  oauthStates      OAuthState[]
+  auditLogs        AuditLog[]
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model UserToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  type      TokenType
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Company {
+  id          String        @id @default(uuid()) @db.Uuid
+  name        String
+  legalName   String?
+  description String?
+  logoUrl     String?
+  contactInfo String?
+  status      CompanyStatus @default(ACTIVE)
+  createdById String        @db.Uuid
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  createdBy      User            @relation(fields: [createdById], references: [id])
+  members        CompanyMember[]
+  socialAccounts SocialAccount[]
+  publications   Publication[]
+  oauthStates    OAuthState[]
+  auditLogs      AuditLog[]
+}
+
+model CompanyMember {
+  id           String       @id @default(uuid()) @db.Uuid
+  companyId    String       @db.Uuid
+  userId       String       @db.Uuid
+  assignedById String       @db.Uuid
+  assignedAt   DateTime     @default(now())
+  status       MemberStatus @default(ACTIVE)
+
+  company    Company @relation(fields: [companyId], references: [id])
+  user       User    @relation("member", fields: [userId], references: [id])
+  assignedBy User    @relation("assigner", fields: [assignedById], references: [id])
+
+  @@unique([userId, companyId])
+  @@index([companyId])
+}
+
+model SocialAccount {
+  id                    String        @id @default(uuid()) @db.Uuid
+  companyId             String        @db.Uuid
+  platform              Platform
+  externalAccountId     String
+  accountName           String
+  accountType           String?
+  encryptedAccessToken  String? // effacé à la déconnexion
+  encryptedRefreshToken String?
+  scopes                String[]
+  expiresAt             DateTime?
+  status                AccountStatus @default(CONNECTED)
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  company Company             @relation(fields: [companyId], references: [id])
+  targets PublicationTarget[]
+
+  @@unique([platform, externalAccountId])
+  @@unique([id, companyId])
+  @@index([companyId])
+}
+
+model Publication {
+  id                String   @id @default(uuid()) @db.Uuid
+  companyId         String   @db.Uuid
+  createdById       String   @db.Uuid
+  idempotencyKey    String   @unique // bloque le double clic
+  caption           String
+  mediaOriginalName String?
+  mediaMimeType     String
+  mediaSize         BigInt
+  createdAt         DateTime @default(now())
+
+  company   Company             @relation(fields: [companyId], references: [id])
+  createdBy User                @relation(fields: [createdById], references: [id])
+  targets   PublicationTarget[]
+  tempMedia TempMedia?
+
+  @@unique([id, companyId])
+  @@index([companyId, createdAt])
+  @@index([createdById, createdAt])
+}
+
+// companyId est commun aux deux relations : impossible de viser
+// le compte social d'une autre entreprise (RG-05)
+model PublicationTarget {
+  id               String       @id @default(uuid()) @db.Uuid
+  publicationId    String       @db.Uuid
+  socialAccountId  String       @db.Uuid
+  companyId        String       @db.Uuid
+  platform         Platform
+  status           TargetStatus @default(READY)
+  externalPostId   String?
+  externalUrl      String?
+  errorCode        String?
+  safeErrorMessage String?
+  startedAt        DateTime?
+  completedAt      DateTime?
+
+  publication   Publication   @relation(fields: [publicationId, companyId], references: [id, companyId])
+  socialAccount SocialAccount @relation(fields: [socialAccountId, companyId], references: [id, companyId])
+
+  @@unique([publicationId, socialAccountId])
+  @@index([socialAccountId])
+  @@index([platform, status])
+}
+
+// Fichier en stockage temporaire : jamais le binaire en base
+model TempMedia {
+  id            String    @id @default(uuid()) @db.Uuid
+  publicationId String    @unique @db.Uuid
+  storageKey    String    @unique // nom aléatoire
+  verifiedAt    DateTime? // type réel et taille contrôlés
+  expiresAt     DateTime
+  deletedAt     DateTime?
+  publication   Publication @relation(fields: [publicationId], references: [id])
+
+  @@index([deletedAt, expiresAt])
+}
+
+model OAuthState {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  companyId String    @db.Uuid
+  platform  Platform
+  stateHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company   @relation(fields: [companyId], references: [id])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String   @db.Uuid
+  companyId   String?  @db.Uuid
+  action      String
+  targetType  String
+  targetId    String?
+  metadata    Json? // filtrée : aucun jeton ni mot de passe
+  createdAt   DateTime @default(now())
+  actor       User     @relation(fields: [actorUserId], references: [id])
+  company     Company? @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
+model LoginAttempt {
+  id        String   @id @default(uuid()) @db.Uuid
+  ipHash    String
+  createdAt DateTime @default(now())
+
+  @@index([ipHash, createdAt])
+}

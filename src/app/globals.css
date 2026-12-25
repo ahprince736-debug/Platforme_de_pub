@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; padding: 2rem; line-height: 1.5; }
+main { max-width: 34rem; }
+form { display: grid; gap: .75rem; margin: 1rem 0; }
+label { display: grid; gap: .25rem; }
+input, select, button { font: inherit; padding: .5rem; }
